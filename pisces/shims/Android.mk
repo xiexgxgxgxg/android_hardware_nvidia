@@ -14,15 +14,6 @@
 
 LOCAL_PATH:= $(call my-dir)
 
-# required by Nvidia Tegra 4 audio nvoice blob (built for AOSP 4.4)
-include $(CLEAR_VARS)
-LOCAL_SRC_FILES := shim_icuuc.c
-LOCAL_MODULE := libshim_icuuc
-LOCAL_SHARED_LIBRARIES := libicuuc
-LOCAL_C_INCLUDES := external/icu/icu4c/source/common
-LOCAL_MODULE_TAGS := optional
-include $(BUILD_SHARED_LIBRARY)
-
 # required by libdirac
 include $(CLEAR_VARS)
 LOCAL_SRC_FILES := shim_list.c

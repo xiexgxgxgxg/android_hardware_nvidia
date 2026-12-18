@@ -15,7 +15,7 @@ cc_library_shared {
         // these in the dynamic symbol table.
         "-fvisibility=default",
     ],
-    cppflags: ["-std=c++14"],
+    cpp_std: "c++17",
 }
 
 // The 2013 tegra camera HAL needs the Android 4.x SensorManager entry points.
@@ -31,11 +31,12 @@ cc_library_shared {
         "-fvisibility=default",
         "-fno-builtin",
     ],
-    cppflags: ["-std=c++14"],
+    cpp_std: "c++17",
     shared_libs: [
         "libbase",
         "libcutils",
         "libdl",
+        "libdl_android",
         "liblog",
         "libutilscallstack",
         "libsensor",
