@@ -65,3 +65,10 @@ cc_library_shared {
     srcs: ["nvcpl.c"],
     cflags: ["-fvisibility=default", "-Wno-unused-parameter"],
 }
+
+cc_library_shared {
+    name: "libpisces_beauty_disabled",
+    stem: "libbeautify",
+    srcs: ["beauty_disabled.cpp"],
+    cflags: ["-fvisibility=default"],
+}
