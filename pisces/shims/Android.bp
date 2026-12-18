@@ -58,3 +58,10 @@ cc_library_shared {
         "-fno-builtin",
     ],
 }
+
+cc_library_shared {
+    name: "libnvcpl_pisces",
+    stem: "libnvcpl",
+    srcs: ["nvcpl.c"],
+    cflags: ["-fvisibility=default", "-Wno-unused-parameter"],
+}

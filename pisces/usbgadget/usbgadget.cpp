@@ -197,6 +197,7 @@ class UsbGadget : public IUsbGadget {
 }  // namespace
 
 int main() {
+    android::hardware::configureRpcThreadpool(1, true);
     android::sp<UsbGadget> service = new UsbGadget();
     if (service->registerAsService("default") != android::OK) {
         return 1;
