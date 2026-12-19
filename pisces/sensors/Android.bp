@@ -1,0 +1,7 @@
+cc_library_shared {
+    name: "sensors.pisces",
+    relative_install_path: "hw",
+    vendor: true,
+    srcs: ["accelerometer.cpp"],
+    shared_libs: ["liblog", "libhardware"],
+}
