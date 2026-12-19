@@ -1104,7 +1104,9 @@ static int camera_device_open(const hw_module_t *module, const char *name,
         goto fail;
     }
     memset(camera_device, 0, sizeof(*camera_device));
-    camera_device->id = cameraid;
+    // Each provider exposes local device zero. Keep the parameter caches
+    // separate even when the framework opens the front provider as "0".
+    camera_device->id = cameraIsFrontRole() ? 1 : cameraid;
 
     // camera require sensorservice to be up
     {
