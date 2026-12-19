@@ -65,7 +65,7 @@ static void pisces_program_dsp_route(struct mixer *m, int pcm_dev) {
     if (m == NULL) {
         return;
     }
-    if (pcm_dev != PISCES_OUT_DEVICE) {
+    if (pcm_dev == PISCES_OUT_DEVICE || pcm_dev == 2) {
         mixer_set_int(m, "Internal Route Config", PISCES_DSP_ROUTE_PASSTHROUGH);
     }
 }
@@ -81,6 +81,7 @@ struct pisces_audio_device {
     pthread_mutex_t lock;
     struct mixer *mixer;
     int route;           /* enum pisces_route */
+    bool mic_muted;
 };
 
 #define PISCES_RING_BYTES (32 * 1024)
@@ -114,6 +115,7 @@ struct pisces_stream_out {
 
 struct pisces_stream_in {
     struct audio_stream_in stream;
+    bool headset;
     struct pisces_audio_device *adev;
     struct pcm *pcm;
     uint32_t sample_rate;
@@ -242,7 +244,7 @@ static void pisces_apply_route(struct pisces_audio_device *adev, int route) {
 
 /*
  * The framework announces the active output device with
- * set_parameters("routing=<hex mask>").  Pick the headphone path whenever a
+ * set_parameters("routing=<device mask>").  Pick the headphone path whenever a
  * wired output is part of the mask, otherwise the speaker.
  */
 static void pisces_handle_routing(struct pisces_audio_device *adev, const char *kvpairs) {
@@ -250,7 +252,7 @@ static void pisces_handle_routing(struct pisces_audio_device *adev, const char *
     if (value == NULL) {
         return;
     }
-    unsigned int routing = (unsigned int)strtoul(value + strlen("routing="), NULL, 16);
+    unsigned int routing = (unsigned int)strtoul(value + strlen("routing="), NULL, 0);
     if (routing & (AUDIO_DEVICE_OUT_WIRED_HEADSET | AUDIO_DEVICE_OUT_WIRED_HEADPHONE)) {
         pisces_apply_route(adev, PISCES_ROUTE_HEADPHONE);
     } else if (routing & AUDIO_DEVICE_OUT_SPEAKER) {
@@ -303,10 +305,16 @@ static int out_set_format(struct audio_stream *stream, audio_format_t format) {
 static int out_standby(struct audio_stream *stream) {
     struct pisces_stream_out *out = (struct pisces_stream_out *)stream;
 
-    /* Keep the PCM open: AudioFlinger calls standby between consecutive UI
-     * sounds and reopening it each time added ~100 ms of latency (audible as a
-     * delay when stepping the volume).  The idle stream underruns instead, and
-     * out_write() recovers it with pcm_prepare(). */
+    /* Release the only playback substream so the codec and the ES325
+     * can power down and reinitialise on the next playback. */
+    pthread_mutex_lock(&out->lock);
+    if (out->pcm != NULL) {
+        pcm_close(out->pcm);
+        out->pcm = NULL;
+    }
+    out->frames_to_pcm = 0;
+    out->last_pos = 0;
+    pthread_mutex_unlock(&out->lock);
     return 0;
 }
 
@@ -347,7 +355,6 @@ static int out_open_pcm(struct pisces_stream_out *out);
 static ssize_t out_write(struct audio_stream_out *stream, const void *buffer, size_t bytes) {
     struct pisces_stream_out *out = (struct pisces_stream_out *)stream;
 
-    ALOGD("out_write(%zu)", bytes);
     pthread_mutex_lock(&out->lock);
     if (out->pcm == NULL && out_open_pcm(out) != 0) {
         pthread_mutex_unlock(&out->lock);
@@ -581,15 +588,38 @@ static int in_set_gain(struct audio_stream_in *stream, float gain) {
 static ssize_t in_read(struct audio_stream_in *stream, void *buffer, size_t bytes) {
     struct pisces_stream_in *in = (struct pisces_stream_in *)stream;
 
-    if (in->pcm != NULL) {
-        int ret = pcm_read(in->pcm, buffer, bytes);
-        if (ret == 0) {
-            return bytes;
+    if (in->pcm == NULL) {
+        struct pcm_config config = {
+            .channels = 2,
+            .rate = in->sample_rate,
+            .period_size = PISCES_PERIOD_SIZE,
+            .period_count = PISCES_PERIOD_COUNT,
+            .format = PCM_FORMAT_S16_LE,
+        };
+        in->pcm = pcm_open(PISCES_CARD, PISCES_IN_DEVICE, PCM_IN, &config);
+        if (in->pcm == NULL || !pcm_is_ready(in->pcm)) {
+            in_standby(&stream->common);
+            return -EIO;
         }
-        ALOGE("pcm_read failed: %d (%s)", ret, pcm_get_error(in->pcm));
+        pthread_mutex_lock(&in->adev->lock);
+        struct mixer *m = in->adev->mixer;
+        if (m != NULL) {
+            // Simultaneous headset and digital mic paths suppress the
+            // built-in signal on the CS42L73. Select exactly one.
+            mixer_set_int(m, "Headset Mic Switch", in->headset);
+            mixer_set_int(m, "Int D-Mic Switch", !in->headset);
+            mixer_set_enum(m, "PGA Right Mux", "Mic 2");
+            pisces_program_dsp_route(m, PISCES_IN_DEVICE);
+        }
+        pthread_mutex_unlock(&in->adev->lock);
     }
-    /* no capture route configured yet: hand back silence */
-    memset(buffer, 0, bytes);
+    if (pcm_read(in->pcm, buffer, bytes) != 0) {
+        in_standby(&stream->common);
+        return -EIO;
+    }
+    if (__atomic_load_n(&in->adev->mic_muted, __ATOMIC_ACQUIRE)) {
+        memset(buffer, 0, bytes);
+    }
     return bytes;
 }
 
@@ -686,17 +716,16 @@ static int adev_open_input_stream(struct audio_hw_device *dev, audio_io_handle_t
                                   struct audio_stream_in **stream_in, audio_input_flags_t flags,
                                   const char *address, audio_source_t source) {
     (void)handle;
-    (void)devices;
-    (void)config;
     (void)flags;
     (void)address;
     (void)source;
-    (void)dev;
 
     struct pisces_stream_in *in = calloc(1, sizeof(*in));
     if (in == NULL) {
         return -ENOMEM;
     }
+    in->adev = (struct pisces_audio_device *)dev;
+    in->headset = devices == AUDIO_DEVICE_IN_WIRED_HEADSET;
     in->sample_rate = PISCES_OUT_RATE;
     in->channel_mask = AUDIO_CHANNEL_IN_STEREO;
     in->format = AUDIO_FORMAT_PCM_16_BIT;
@@ -792,14 +821,13 @@ static int adev_set_mode(struct audio_hw_device *dev, audio_mode_t mode) {
 }
 
 static int adev_set_mic_mute(struct audio_hw_device *dev, bool state) {
-    (void)dev;
-    (void)state;
+    __atomic_store_n(&((struct pisces_audio_device *)dev)->mic_muted, state, __ATOMIC_RELEASE);
     return 0;
 }
 
 static int adev_get_mic_mute(const struct audio_hw_device *dev, bool *state) {
-    (void)dev;
-    *state = false;
+    *state = __atomic_load_n(&((const struct pisces_audio_device *)dev)->mic_muted,
+                             __ATOMIC_ACQUIRE);
     return 0;
 }
 
