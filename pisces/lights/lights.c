@@ -51,19 +51,21 @@ static int write_int(char const *path, int value)
 	static int already_warned = 0;
 
 	ALOGV("write_int: path %s, value %d", path, value);
-	fd = open(path, O_RDWR);
+	fd = open(path, O_WRONLY | O_CLOEXEC);
 	if (fd >= 0) {
 		char buffer[20];
 		int bytes = sprintf(buffer, "%d\n", value);
-		int amt = write(fd, buffer, bytes);
+		int amt = TEMP_FAILURE_RETRY(write(fd, buffer, bytes));
+		int rc = amt == bytes ? 0 : (amt < 0 ? -errno : -EIO);
 		close(fd);
-		return amt == -1 ? -errno : 0;
+		return rc;
 	} else {
+		int rc = -errno;
 		if (already_warned == 0) {
-			ALOGE("write_int failed to open %s\n", path);
+			ALOGE("Cannot open %s, error %d", path, rc);
 			already_warned = 1;
 		}
-		return -errno;
+		return rc;
 	}
 }
 
@@ -100,6 +102,17 @@ static void dump_light_state(char const* name, struct light_state_t const* state
 		  );
 }
 
+static int read_brightness(const char *path)
+{
+	char buf[16] = {0};
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return -1;
+	ssize_t n = TEMP_FAILURE_RETRY(read(fd, buf, sizeof(buf) - 1));
+	close(fd);
+	return n > 0 ? atoi(buf) : -1;
+}
+
 static int set_light_backlight(struct light_device_t* dev, struct light_state_t const* state)
 {
 	int err = 0;
@@ -111,9 +124,13 @@ static int set_light_backlight(struct light_device_t* dev, struct light_state_t 
 		err = write_int(LCD_0_FILE, brightness / 2);
 		if (!err) {
 			err = write_int(LCD_1_FILE, (brightness + 1) / 2);
+			if (!err && __android_log_is_loggable(ANDROID_LOG_DEBUG, LOG_TAG, ANDROID_LOG_INFO))
+				ALOGD("LM3533 target=%d actual=%d,%d", brightness / 2,
+				      read_brightness(LCD_0_FILE), read_brightness(LCD_1_FILE));
 		}
 	}
-	old_brightness = brightness;
+	if (!err)
+		old_brightness = brightness;
 	pthread_mutex_unlock(&g_lock);
 
 	return err;
@@ -129,7 +146,8 @@ static int set_light_buttons(struct light_device_t* dev, struct light_state_t co
 	if (old_brightness < 0 || (old_brightness != brightness)) {
 		err = write_int(BUTTON_FILE, brightness);
 	}
-	old_brightness = brightness;
+	if (!err)
+		old_brightness = brightness;
 	pthread_mutex_unlock(&g_lock);
 
 	return err;

@@ -72,3 +72,10 @@ cc_library_shared {
     srcs: ["beauty_disabled.cpp"],
     cflags: ["-fvisibility=default"],
 }
+
+cc_library_shared {
+    name: "libpisces_gpsshim",
+    srcs: ["gpsshim.c"],
+    cflags: ["-fvisibility=default"],
+    shared_libs: ["libcrypto", "libssl"],
+}
