@@ -40,17 +40,6 @@ namespace {
 
 constexpr const char* kGadgetDir = "/sys/class/android_usb/android0/";
 
-bool writeNode(const char* name, const std::string& value) {
-    std::string path = std::string(kGadgetDir) + name;
-    int fd = open(path.c_str(), O_WRONLY);
-    if (fd < 0) {
-        return false;
-    }
-    ssize_t rc = write(fd, value.c_str(), value.size());
-    close(fd);
-    return rc == (ssize_t)value.size();
-}
-
 std::string readNode(const char* name) {
     std::string path = std::string(kGadgetDir) + name;
     char buf[128] = {0};
@@ -97,65 +86,18 @@ class UsbGadget : public IUsbGadget {
             fns = "none";
         }
 
-        /* adb/mtp/ptp go through sys.usb.config and init's rules, which is the
-         * path that has always brought the gadget up at boot; writing the sysfs
-         * here as well raced with those rules and left the gadget disabled.
-         * rndis is different: the legacy gadget needs a pause between
-         * "enable 0" and the new composition, which init cannot do, so that one
-         * is programmed directly below. */
-        bool ok;
-        if (functions & GadgetFunction::RNDIS) {
-            std::string current = readNode("functions");
-            if (current == fns) {
-                ALOGI("setCurrentUsbFunctions(%llu): \"%s\" already active",
-                      (unsigned long long)functions, fns.c_str());
-                if (callback != nullptr) {
-                    callback->setCurrentUsbFunctionsCb(functions, Status::SUCCESS);
-                }
-                return Void();
-            }
-            ok = writeNode("enable", "0");
-            if (ok) {
-                usleep(500 * 1000);
-                /* adb and rndis cannot be composed together on this kernel:
-                 * with "adb,rndis" the gadget enumerates but the RNDIS function
-                 * never binds, so no netdev appears and Tethering times out and
-                 * switches back off.  "rndis" alone works (verified: the host
-                 * gets a usbteth interface). */
-                fns = "rndis";
-                ok = writeNode("functions", fns);
-            }
-            if (ok) {
-                const char* product = "4ee3";
-                writeNode("idVendor", "18d1");
-                writeNode("idProduct", product);
-                writeNode("bDeviceClass", "0");
-                usleep(100 * 1000);
-                ok = writeNode("enable", "1");
-                /* The kernel creates rndis0 but leaves it DOWN; nothing in the
-                 * framework brings it up on its own, so EthernetTracker reports
-                 * it as down, the IpClient never starts, no DHCP runs and
-                 * Tethering concludes the interface is inactive and gives up.
-                 * Bring it up here so the link-state event fires. */
-                /* rndis0 comes up on its own and EthernetTracker sees the
-                 * link-up event without help; forcing a down/up bounce here
-                 * only raced with the framework and made Tethering give up. */
-                usleep(300 * 1000);
-            }
-        } else {
-            ok = property_set("sys.usb.config", fns.c_str()) == 0;
-            if (ok) {
-                for (int i = 0; i < 20; i++) {
-                    char state[PROPERTY_VALUE_MAX] = {0};
-                    property_get("sys.usb.state", state, "");
-                    if (fns == state) {
-                        break;
-                    }
-                    usleep(50 * 1000);
-                }
+        // init owns the legacy gadget and accepts only enumerated modes.
+        bool ok = property_set("vendor.pisces.usb.mode", fns.c_str()) == 0;
+        if (ok) {
+            ok = false;
+            for (int i = 0; i < 40; ++i) {
                 char state[PROPERTY_VALUE_MAX] = {0};
                 property_get("sys.usb.state", state, "");
-                ok = (fns == state);
+                if (fns == state) {
+                    ok = true;
+                    break;
+                }
+                usleep(50 * 1000);
             }
         }
 
