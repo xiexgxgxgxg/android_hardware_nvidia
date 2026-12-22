@@ -74,14 +74,6 @@ static int is_lit(struct light_state_t const* state)
 	return state->color & 0x00ffffff;
 }
 
-static int rgb_to_brightness(struct light_state_t const *state)
-{
-	int color = state->color & 0x00ffffff;
-
-	return ((77*((color>>16) & 0x00ff))
-			+ (150*((color>>8) & 0x00ff)) + (29*(color & 0x00ff))) >> 8;
-}
-
 static int rgb_to_brightness_2(struct light_state_t const *state)
 {
 	int color = state->color & 0x00ffffff;
@@ -138,18 +130,20 @@ static int set_light_backlight(struct light_device_t* dev, struct light_state_t 
 
 static int set_light_buttons(struct light_device_t* dev, struct light_state_t const* state)
 {
-	int err = 0;
-	int brightness = rgb_to_brightness(state);
-	static int old_brightness = -1;
-
+	/* Pisces is configured for gesture navigation. The capacitive key LEDs
+	 * must stay dark when the display is touched, as they are not the active
+	 * navigation controls in this mode. Keep the sysfs write for devices that
+	 * still report a stale non-zero value after switching navigation modes. */
+	(void)dev;
+	(void)state;
+	static int cleared;
 	pthread_mutex_lock(&g_lock);
-	if (old_brightness < 0 || (old_brightness != brightness)) {
-		err = write_int(BUTTON_FILE, brightness);
-	}
+	int err = 0;
+	if (!cleared || read_brightness(BUTTON_FILE) > 0)
+		err = write_int(BUTTON_FILE, 0);
 	if (!err)
-		old_brightness = brightness;
+		cleared = 1;
 	pthread_mutex_unlock(&g_lock);
-
 	return err;
 }
 
